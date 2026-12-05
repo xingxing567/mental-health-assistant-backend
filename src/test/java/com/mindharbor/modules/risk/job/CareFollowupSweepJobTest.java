@@ -31,6 +31,9 @@ class CareFollowupSweepJobTest {
 
     private final List<String> dispatched = new ArrayList<>();
 
+    /** 记录实际投递的交换机：只断言路由键会漏掉「发错交换机」这类错误。 */
+    private final List<String> dispatchedExchanges = new ArrayList<>();
+
     private final List<Long> skipped = new ArrayList<>();
 
     private final Map<String, RiskAlert> alertsByAlertId = new HashMap<>();
@@ -51,6 +54,8 @@ class CareFollowupSweepJobTest {
 
         assertEquals(1, count);
         assertEquals(1, dispatched.size(), "应当重新投递一条消息");
+        assertEquals(List.of(RiskMqConfig.DLX), dispatchedExchanges,
+                "补发必须走死信交换机：RK_FOLLOWUP_DUE 只绑在 DLX 上，发到业务交换机会被静默丢弃");
     }
 
     @Test
@@ -219,6 +224,7 @@ class CareFollowupSweepJobTest {
                             throw new AmqpException("broker down");
                         }
                         dispatched.add((String) args[1]);
+                        dispatchedExchanges.add((String) args[0]);
                     }
                     return null;
                 });

@@ -97,8 +97,10 @@ public class CareFollowupSweepJob {
                             LOG_PREFIX, followup.getAlertId());
                     continue;
                 }
+                // 必须走死信交换机：RK_FOLLOWUP_DUE 只绑在 DLX 上，
+                // 发到业务交换机时没有任何队列匹配，mandatory 退回后消息会被静默丢弃。
                 amqpTemplate.convertAndSend(
-                        RiskMqConfig.EXCHANGE, RiskMqConfig.RK_FOLLOWUP_DUE, eventOf(alert));
+                        RiskMqConfig.DLX, RiskMqConfig.RK_FOLLOWUP_DUE, eventOf(alert));
                 redispatched++;
             } catch (RuntimeException exception) {
                 log.warn("{} failed, alertId={}", LOG_PREFIX, followup.getAlertId(), exception);
