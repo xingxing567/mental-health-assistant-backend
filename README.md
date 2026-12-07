@@ -2,7 +2,7 @@
 
 心理健康助手 **MindHarbor（心岛）** 的服务端。提供账号认证、AI 情绪陪伴对话、心理测评、情绪日记、心理科普、知识库问答、消息通知与后台管理能力。
 
-> 前端仓库：[assistant-web](https://github.com/xingxing-a11y/mental-health-assistant-web)（Vue 3 + Vite）
+> 前端仓库：[assistant-web](https://github.com/xingxing567/mental-health-assistant-web)（Vue 3 + Vite）
 
 ---
 
@@ -337,4 +337,4 @@ assistant-backend/
 
 | 仓库 | 说明 |
 | --- | --- |
-| [assistant-web](https://github.com/xingxing-a11y/mental-health-assistant-web) | 前端（Vue 3 + Vite 7），本仓库的 `docker-compose.yml` 会引用它的 `dist/` 与 `nginx.conf` |
+| [assistant-web](https://github.com/xingxing567/mental-health-assistant-web) | 前端（Vue 3 + Vite 7），本仓库的 `docker-compose.yml` 会引用它的 `dist/` 与 `nginx.conf` |
