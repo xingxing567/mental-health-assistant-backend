@@ -13,6 +13,17 @@
     </if>
   </sql>
 
+  <!--
+    列表类查询只取轻量列。analysis 是 TEXT，一条几百字；趋势和分页接口用不到它，
+    SELECT * 会把整段文本拉出来再丢掉。findById 例外，分析接口要靠它取正文。
+    content / emotion 必须留在列表里：DiaryNegativeScanJob 用 findRecentByUserId
+    的返回值判定「连续 N 天负面」，少了它们告警会静默失效且不报错。
+    实体新增字段时同步这里。
+  -->
+  <sql id="listColumns">
+    id, user_id, content, emotion, created_at, analyzed_at
+  </sql>
+
   <select id="findById" resultType="com.mindharbor.modules.diary.entity.Diary">
     SELECT *
     FROM diaries
@@ -21,14 +32,14 @@
   </select>
 
   <select id="findByUserIdOrderByCreatedAtDesc" resultType="com.mindharbor.modules.diary.entity.Diary">
-    SELECT *
+    SELECT <include refid="listColumns"/>
     FROM diaries
     WHERE user_id = #{userId}
     ORDER BY created_at DESC
   </select>
 
   <select id="findRecentByUserId" resultType="com.mindharbor.modules.diary.entity.Diary">
-    SELECT *
+    SELECT <include refid="listColumns"/>
     FROM diaries
     WHERE user_id = #{userId}
     ORDER BY created_at DESC
@@ -36,7 +47,7 @@
   </select>
 
   <select id="findPageByUserId" resultType="com.mindharbor.modules.diary.entity.Diary">
-    SELECT *
+    SELECT <include refid="listColumns"/>
     FROM diaries
     WHERE user_id = #{userId}
     <include refid="dateFilter"/>

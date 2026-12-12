@@ -24,8 +24,15 @@ public interface DiaryService {
 
     void delete(Long id);
 
-    /** 调用 AI 生成调节建议，不做医学诊断。 */
-    String analyze(Long id);
+    /**
+     * 取该日记的 AI 调节建议，不做医学诊断。
+     *
+     * <p>正文没改过时复用上次结果，不重复调模型（每次调用都是真金白银）。
+     * {@code force=true} 才强制重算并覆盖，供「重新分析」按钮使用。
+     *
+     * @param force 是否忽略已有结果强制重新生成
+     */
+    String analyze(Long id, boolean force);
 
     /** 缺省返回最近 30 天，起止日期含首尾两天。 */
     List<EmotionTrendPointVO> trend(LocalDate startDate, LocalDate endDate);

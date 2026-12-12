@@ -12,6 +12,7 @@ import com.mindharbor.modules.diary.vo.EmotionTrendPointVO;
 import com.mindharbor.modules.user.entity.User;
 import com.mindharbor.modules.user.mapper.UserMapper;
 import com.mindharbor.security.CurrentUserProvider;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -95,6 +96,11 @@ public class DiaryServiceImpl implements DiaryService {
         diary.setContent(request.getContent());
         diary.setEmotion(request.getEmotion());
         diaryMapper.updateById(diary);
+        // 正文或情绪变了，旧结论就失效。必须走显式 UPDATE：updateById 走 NOT_NULL 策略，
+        // setAnalysis(null) 不会生成 analysis = NULL，旧建议会一直挂在这篇改过的日记上。
+        diaryMapper.clearAnalysis(diary.getId());
+        diary.setAnalysis(null);
+        diary.setAnalyzedAt(null);
         return toView(diary);
     }
 
@@ -104,12 +110,26 @@ public class DiaryServiceImpl implements DiaryService {
     }
 
     @Override
-    public String analyze(Long id) {
+    public String analyze(Long id, boolean force) {
         Diary diary = owned(id);
-        return aiConversationService.generate(
+
+        // 正文没改过就复用上次结论。每生成一次就是一次真实的模型调用，
+        // 重复点「AI 分析」必须免单——这是本方法存在的全部理由。
+        String cached = diary.getAnalysis();
+        if (!force && cached != null && !cached.isBlank()) {
+            return cached;
+        }
+
+        String analysis = aiConversationService.generate(
                 "请基于以下情绪日记给出简短、温和的自我调节建议，不做医学诊断：\n"
                         + diary.getContent(),
                 "情绪标签：" + diary.getEmotion());
+
+        // 空结果不落库：写进去会让这篇日记永远显示空白，而且再也不会重算。
+        if (analysis != null && !analysis.isBlank()) {
+            diaryMapper.saveAnalysis(diary.getId(), analysis, Instant.now());
+        }
+        return analysis;
     }
 
     @Override
@@ -147,6 +167,7 @@ public class DiaryServiceImpl implements DiaryService {
         view.setContent(diary.getContent());
         view.setEmotion(emotionName(diary));
         view.setCreatedAt(diary.getCreatedAt());
+        view.setAnalyzedAt(diary.getAnalyzedAt());
         return view;
     }
 

@@ -9,6 +9,7 @@ import java.util.Optional;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 /** 情绪日记数据访问层，语句写在 resources/mapper/diary/DiaryMapper.xml。 */
 @Mapper
@@ -42,4 +43,27 @@ public interface DiaryMapper extends BaseMapper<Diary> {
             @Param("userId") Long userId,
             @Param("start") LocalDateTime start,
             @Param("end") LocalDateTime end);
+
+    /**
+     * 落库分析结果。
+     *
+     * <p>不复用 {@code updateById}：它默认走 NOT_NULL 策略，只更新非 null 字段——
+     * 但这里两个参数都不为 null，问题不大；真正的原因是要一次只动这两列，
+     * 避免把整行其它字段（含并发修改的 content）一起写回去。
+     */
+    @Update("UPDATE diaries SET analysis = #{analysis}, analyzed_at = #{analyzedAt} WHERE id = #{id}")
+    int saveAnalysis(
+            @Param("id") Long id,
+            @Param("analysis") String analysis,
+            @Param("analyzedAt") Instant analyzedAt);
+
+    /**
+     * 清空分析结果（正文或情绪改动后调用）。
+     *
+     * <p>必须写显式 UPDATE：{@code updateById} 的 NOT_NULL 策略不会生成 {@code analysis = NULL}，
+     * 调 {@code diary.setAnalysis(null)} 再 {@code updateById} 等于什么都没做，
+     * 旧结论会一直挂在这篇已经改过的日记上。
+     */
+    @Update("UPDATE diaries SET analysis = NULL, analyzed_at = NULL WHERE id = #{id}")
+    int clearAnalysis(@Param("id") Long id);
 }

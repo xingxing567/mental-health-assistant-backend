@@ -24,4 +24,10 @@ public class DiaryVO {
     private String emotion;
 
     private Instant createdAt;
+
+    /**
+     * 最近一次 AI 分析时间；为空表示还没分析过。
+     * 只给时间戳不给分析正文：列表可能返回几十条，正文每条约数百字，会白白撑大响应体。
+     */
+    private Instant analyzedAt;
 }

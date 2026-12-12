@@ -71,10 +71,17 @@ public class DiaryController {
         return ApiResponse.ok(null);
     }
 
-    /** 调用 AI 生成调节建议，不做医学诊断，耗时明显长于其他接口。 */
+    /**
+     * 取 AI 调节建议，不做医学诊断。
+     *
+     * <p>首次分析耗时明显长于其它接口（走一次模型）；已经分析过的直接读库返回，毫秒级。
+     * {@code force=true} 强制重算，供前端的「重新分析」按钮使用。
+     */
     @PostMapping("/diaries/{diaryId}/analysis")
-    public ApiResponse<DiaryAnalysisVO> analyze(@PathVariable Long diaryId) {
-        return ApiResponse.ok(new DiaryAnalysisVO(diaryService.analyze(diaryId)));
+    public ApiResponse<DiaryAnalysisVO> analyze(
+            @PathVariable Long diaryId,
+            @RequestParam(name = "force", defaultValue = "false") boolean force) {
+        return ApiResponse.ok(new DiaryAnalysisVO(diaryService.analyze(diaryId, force)));
     }
 
     /** 缺省返回最近 30 天，起止日期含首尾两天。 */
