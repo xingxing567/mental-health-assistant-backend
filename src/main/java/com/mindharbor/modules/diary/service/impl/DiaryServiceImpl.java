@@ -121,7 +121,9 @@ public class DiaryServiceImpl implements DiaryService {
         }
 
         String analysis = aiConversationService.generate(
-                "请基于以下情绪日记给出简短、温和的自我调节建议，不做医学诊断：\n"
+                "请基于以下情绪日记给出简短、温和的自我调节建议，不做医学诊断。\n"
+                        + "用纯文本回答：不要使用 Markdown 标记（不要 ** 加粗、不要 # 标题、"
+                        + "不要 - 或 * 列表符号）；需要分点时用 1. 2. 3. 编号，段落之间空一行。\n"
                         + diary.getContent(),
                 "情绪标签：" + diary.getEmotion());
 
