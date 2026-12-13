@@ -322,7 +322,7 @@ public class ChatServiceImpl implements ChatService {
         }
 
         StringBuilder reply = new StringBuilder();
-        String context = buildKnowledgeContext(input, session);
+        String context = buildKnowledgeContext(input, session, userMessage.getId());
         session.setContextCleared(false);
         chatSessionMapper.updateById(session);
 
@@ -486,7 +486,15 @@ public class ChatServiceImpl implements ChatService {
     }
 
     /** 组装知识库、对话模式和历史对话上下文。 */
-    private String buildKnowledgeContext(String query, ChatSession session) {
+    /**
+     * 拼装模型的参考资料：RAG 检索结果 + 对话模式 + 历史对话。
+     *
+     * <p>包级可见是给同包测试用的（见 {@code ChatContextInjectionTest}）——
+     * 断言「本轮这句不会被算进历史」需要一个能直接调用的入口。
+     *
+     * @param currentMessageId 本轮用户消息的 id，拼历史时排除它；允许为 null（退化为不排除）
+     */
+    String buildKnowledgeContext(String query, ChatSession session, Long currentMessageId) {
         //向量库检索 → 最多3篇，取每篇 getText() → 空行拼接
         List<Document> documents;
         try {
@@ -508,7 +516,12 @@ public class ChatServiceImpl implements ChatService {
         //清空上下文则无历史消息
         List<ChatMessage> historyMessages = session.isContextCleared()
                 ? List.of()
-                : chatMessageMapper.findBySessionIdOrderByCreatedAtAsc(session.getId());
+                : chatMessageMapper.findBySessionIdOrderByCreatedAtAsc(session.getId()).stream()
+                        // 本轮这条刚刚被 stream() 插进库（高危预警要用它的 id），查历史必然会捞到它。
+                        // 它已经作为「用户问题」单独传了一遍，再进「历史对话」就是一句话说两遍。
+                        // 必须在 skip 之前排除：先截窗口再过滤会只剩 5 条。
+                        .filter(message -> !Objects.equals(message.getId(), currentMessageId))
+                        .toList();
         String history = historyMessages
                 .stream()
                 .skip(Math.max(0, historyMessages.size() - HISTORY_CONTEXT_LIMIT))
