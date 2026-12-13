@@ -115,7 +115,10 @@ services:
       - -Xms160m
       - -Xmx320m
       - -Xss512k
-      - -XX:MaxMetaspaceSize=96m
+      # 96m 实测不够：新代码（token 预算 + 上下文拼装）上线后 1 小时内就抛
+      # OutOfMemoryError: Metaspace。改 144m，预算 320+144+64+64=592 < 640。
+      # ⚠️ 这个值只能改这里——改服务器上的文件会被 CI 的 rsync 覆盖回仓库版本。
+      - -XX:MaxMetaspaceSize=144m
       - -XX:ReservedCodeCacheSize=64m
       - -XX:MaxDirectMemorySize=64m
       - -XX:+UseSerialGC
