@@ -2,6 +2,7 @@ package com.mindharbor.config;
 
 import com.mindharbor.modules.user.service.UserStatusService;
 import com.mindharbor.security.JwtAuthenticationFilter;
+import com.mindharbor.security.JwtCookieWriter;
 import com.mindharbor.security.JwtTokenResolver;
 import com.mindharbor.security.JwtTokenService;
 import jakarta.servlet.DispatcherType;
@@ -46,13 +47,17 @@ public class SecurityConfig {
 
     private final UserStatusService userStatusService;
 
+    private final JwtCookieWriter jwtCookieWriter;
+
     public SecurityConfig(
             JwtTokenService jwtTokenService,
             JwtTokenResolver jwtTokenResolver,
-            UserStatusService userStatusService) {
+            UserStatusService userStatusService,
+            JwtCookieWriter jwtCookieWriter) {
         this.jwtTokenService = jwtTokenService;
         this.jwtTokenResolver = jwtTokenResolver;
         this.userStatusService = userStatusService;
+        this.jwtCookieWriter = jwtCookieWriter;
     }
 
     @Bean
@@ -74,7 +79,8 @@ public class SecurityConfig {
                         .authenticationEntryPoint(unauthorizedEntryPoint())
                         .accessDeniedHandler(accessDeniedHandler()))
                 .addFilterBefore(
-                        new JwtAuthenticationFilter(jwtTokenService, jwtTokenResolver, userStatusService),
+                        new JwtAuthenticationFilter(
+                                jwtTokenService, jwtTokenResolver, userStatusService, jwtCookieWriter),
                         UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(authorize -> authorize
                         // 流式响应和错误页会以 ASYNC/ERROR 方式二次派发，此时不重复鉴权

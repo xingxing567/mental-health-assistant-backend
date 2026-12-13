@@ -30,13 +30,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final UserStatusService userStatusService;
 
+    private final JwtCookieWriter jwtCookieWriter;
+
     public JwtAuthenticationFilter(
             JwtTokenService jwtTokenService,
             JwtTokenResolver jwtTokenResolver,
-            UserStatusService userStatusService) {
+            UserStatusService userStatusService,
+            JwtCookieWriter jwtCookieWriter) {
         this.jwtTokenService = jwtTokenService;
         this.jwtTokenResolver = jwtTokenResolver;
         this.userStatusService = userStatusService;
+        this.jwtCookieWriter = jwtCookieWriter;
     }
 
     @Override
@@ -48,13 +52,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String token = jwtTokenResolver.resolve(request);
         //todo 50,59,74 处签名验证算了三次
         if (token != null && !token.isBlank() && jwtTokenService.isValid(token)) {
-            authenticate(request, token);
+            // 只有身份真的建立起来才续期：被禁用账号的旧令牌不该被延命。
+            if (authenticate(request, token)) {
+                jwtTokenService
+                        .renewIfNeeded(token)
+                        .ifPresent(fresh -> jwtCookieWriter.write(response, fresh));
+            }
         }
         filterChain.doFilter(request, response);
     }
 
-    /** 令牌合法但账号已禁用时不写入身份，使旧令牌在过期前立即失效。 */
-    private void authenticate(HttpServletRequest request, String token) {
+    /** 令牌合法但账号已禁用时不写入身份，使旧令牌在过期前立即失效。返回身份是否建立成功。 */
+    private boolean authenticate(HttpServletRequest request, String token) {
         try {
             Long userId = jwtTokenService.getUserId(token);
             //获取账号状态
@@ -64,7 +73,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             //判断账号是否被禁用，被禁用则将jwt令牌进行清空
             if (!active) {
                 SecurityContextHolder.clearContext();
-                return;
+                return false;
             }
             SecurityContext context = SecurityContextHolder.createEmptyContext();
             //这个null不能省,将身份信息写进SecurityContextHolder中，让CurrentUserProvider直接获取userId信息
@@ -73,9 +82,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     null,
                     resolveAuthorities(jwtTokenService.getRole(token))));
             SecurityContextHolder.setContext(context);
+            return true;
         } catch (IllegalArgumentException exception) {
             // 令牌载荷异常时保持匿名身份，避免伪造内容影响鉴权结果
             SecurityContextHolder.clearContext();
+            return false;
         }
     }
 

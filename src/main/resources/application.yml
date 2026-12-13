@@ -115,6 +115,10 @@ security:
   jwt:
     secret: ${JWT_SECRET:}
     expiration-seconds: ${JWT_EXPIRATION_SECONDS:7200}
+    # 滑动续期：剩余有效期低于阈值就换发新令牌（每次请求判断一次，不用定时器）。
+    renew-threshold-seconds: ${JWT_RENEW_THRESHOLD_SECONDS:1800}
+    # 绝对上限：从首次签发算起超过这个时长就不再续，防止活跃用户无限延期。
+    max-lifetime-seconds: ${JWT_MAX_LIFETIME_SECONDS:604800}
 
 # 在线调试页面：/api/v1/swagger-ui/index.html，接口定义文件仍是 openapi.yaml。
 
