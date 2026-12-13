@@ -24,6 +24,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -33,6 +35,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -47,8 +50,6 @@ public class ChatServiceImpl implements ChatService {
     private static final String DEFAULT_SESSION_NAME = "新的对话";
 
     private static final String EMPTY_SESSION_PREVIEW = "还没有消息";
-
-    private static final int HISTORY_CONTEXT_LIMIT = 6;
 
     private static final int KNOWLEDGE_CONTEXT_LIMIT = 3;
 
@@ -75,6 +76,12 @@ public class ChatServiceImpl implements ChatService {
     private final VectorStore vectorStore;
     private final RiskAlertService riskAlertService;
 
+    /** 历史对话的 token 预算。按估算值从新到旧累加，避免一条长消息吃掉整个窗口。 */
+    private final int historyMaxTokens;
+
+    /** 历史对话的条数兜底。防「几十条『嗯』『好』」——token 不超，但碎片会把模型淹没。 */
+    private final int historyMaxMessages;
+
     public ChatServiceImpl(
             ChatSessionMapper chatSessionMapper,
             ChatMessageMapper chatMessageMapper,
@@ -84,7 +91,9 @@ public class ChatServiceImpl implements ChatService {
             CurrentUserProvider currentUserProvider,
             ObjectMapper objectMapper,
             @Lazy VectorStore vectorStore,
-            RiskAlertService riskAlertService) {
+            RiskAlertService riskAlertService,
+            @Value("${chat.history.max-tokens:2000}") int historyMaxTokens,
+            @Value("${chat.history.max-messages:20}") int historyMaxMessages) {
         this.chatSessionMapper = chatSessionMapper;
         this.chatMessageMapper = chatMessageMapper;
         this.userMapper = userMapper;
@@ -94,6 +103,9 @@ public class ChatServiceImpl implements ChatService {
         this.objectMapper = objectMapper;
         this.vectorStore = vectorStore;
         this.riskAlertService = riskAlertService;
+        // 配成 0 或负数会让窗口变空，兜到至少 1。
+        this.historyMaxTokens = Math.max(historyMaxTokens, 1);
+        this.historyMaxMessages = Math.max(historyMaxMessages, 1);
     }
 
     private User currentUser() {
@@ -522,11 +534,7 @@ public class ChatServiceImpl implements ChatService {
                         // 必须在 skip 之前排除：先截窗口再过滤会只剩 5 条。
                         .filter(message -> !Objects.equals(message.getId(), currentMessageId))
                         .toList();
-        String history = historyMessages
-                .stream()
-                .skip(Math.max(0, historyMessages.size() - HISTORY_CONTEXT_LIMIT))
-                .map(message -> message.getRole() + ": " + message.getContent())
-                .collect(Collectors.joining("\n"));
+        String history = selectRecentHistory(historyMessages);
 
         //选择一种模式
         String modePrompt = session.getMode() == ChatSession.Mode.ANALYTICAL
@@ -541,9 +549,62 @@ public class ChatServiceImpl implements ChatService {
                 + (history.isBlank() ? "无" : history);
     }
 
+    /**
+     * 从新到旧按 token 预算挑选历史消息，最后反转成时间正序。
+     *
+     * <p>至少保留一条（最新那条）：历史全空等于让模型完全失忆，哪怕这一条
+     * 本身超出预算，也好过什么都不给。
+     */
+    private String selectRecentHistory(List<ChatMessage> messages) {
+        if (messages.isEmpty()) {
+            return "";
+        }
+        List<ChatMessage> picked = new ArrayList<>();
+        int used = 0;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            ChatMessage message = messages.get(i);
+            int cost = estimateTokens(message.getContent());
+            // 已经挑到一条之后才开始卡上限，保证「至少留最新一条」。
+            if (!picked.isEmpty()
+                    && (used + cost > historyMaxTokens || picked.size() >= historyMaxMessages)) {
+                break;
+            }
+            picked.add(message);
+            used += cost;
+        }
+        Collections.reverse(picked);
+        return picked.stream()
+                .map(message -> message.getRole() + ": " + message.getContent())
+                .collect(Collectors.joining("\n"));
+    }
+
+    /**
+     * 估算一段文本的 token 数。
+     *
+     * <p>Java 侧没有各家模型的 tokenizer（tiktoken 是 Python/Rust 实现），只能估。
+     * 规则故意偏保守：中文 1 字按 1 token 算，实际多数分词器在 0.6~0.9 之间——
+     * 宁可少放几条，也不要超了模型窗口。
+     */
+    static int estimateTokens(String content) {
+        if (content == null || content.isEmpty()) {
+            return 4;
+        }
+        int cjk = 0;
+        int other = 0;
+        for (int i = 0; i < content.length(); i++) {
+            // 0x2E80 以上基本是 CJK 区（汉字、假名、全角标点）
+            if (content.charAt(i) > 0x2E80) {
+                cjk++;
+            } else {
+                other++;
+            }
+        }
+        // 末尾的 4 是角色标签（"USER: " / "ASSISTANT: "）的固定开销。
+        return cjk + other / 4 + 4;
+    }
+
     /** 显示消息在对话框 */
-    private void send(SseEmitter emitter, String event, Object data) throws Exception {
-        emitter.send(SseEmitter.event()
+    private void send(SseEmitter emitter, String event, Object data) throws Exception {        emitter.send(SseEmitter.event()
                 .name(event)
                 .data(objectMapper.writeValueAsString(data)));
     }

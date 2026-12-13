@@ -109,7 +109,9 @@ class PaginationOffsetOverflowTest {
                 currentUser(USER_ID),
                 null,
                 null,
-                null);   // RiskAlertService：收藏路径不投递预警
+                null,   // RiskAlertService：收藏路径不投递预警
+                2000,
+                20);
 
         service.favoriteMessages(HUGE_PAGE, SIZE, null, null);
 

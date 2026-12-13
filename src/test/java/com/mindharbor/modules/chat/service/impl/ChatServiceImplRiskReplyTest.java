@@ -184,7 +184,9 @@ class ChatServiceImplRiskReplyTest {
                 currentUser(USER_ID),
                 new ObjectMapper(),
                 null,                 // VectorStore：高危分支不检索知识库
-                riskAlertService);
+                riskAlertService,
+                2000,                 // 历史 token 预算，本测试不走上下文拼装
+                20);
     }
 
     private static CurrentUserProvider currentUser(long userId) {

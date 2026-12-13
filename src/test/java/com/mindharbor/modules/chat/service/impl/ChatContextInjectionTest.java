@@ -51,11 +51,13 @@ class ChatContextInjectionTest {
     }
 
     @Test
-    @DisplayName("排除本轮之后仍取最近 6 条（不是 5 条）")
-    void keepsSixMostRecentAfterExcluding() {
+    @DisplayName("排除本轮之后仍取满窗口（不是少一条）")
+    void keepsFullWindowAfterExcluding() {
+        // 窗口按条数卡到 6，便于直接验证「排除后仍然取满」
         FakeMessages messages = new FakeMessages(10);
 
-        String context = serviceWith(messages).buildKnowledgeContext("本轮问题", session(), 10L);
+        String context = serviceWith(messages, 2000, 6)
+                .buildKnowledgeContext("本轮问题", session(), 10L);
 
         // 10 条排除第 10 条后剩 9 条，窗口 6 条 → msg-04..msg-09
         assertTrue(context.contains("msg-09"));
@@ -88,6 +90,15 @@ class ChatContextInjectionTest {
      * 被方法内部的 catch 吞掉，等价于「向量库不可用」这条分支。
      */
     private static ChatServiceImpl serviceWith(FakeMessages messages) {
+        return serviceWith(messages, 2000, 20);
+    }
+
+    /**
+     * 只 fake 消息 mapper：vectorStore 传 null，{@code similaritySearch} 抛的 NPE
+     * 被方法内部的 catch 吞掉，等价于「向量库不可用」这条分支。
+     */
+    private static ChatServiceImpl serviceWith(
+            FakeMessages messages, int maxTokens, int maxMessages) {
         return new ChatServiceImpl(
                 null,
                 messages.asMapper(),
@@ -97,7 +108,9 @@ class ChatContextInjectionTest {
                 null,
                 null,
                 null,
-                null);
+                null,
+                maxTokens,
+                maxMessages);
     }
 
     private static final class FakeMessages {

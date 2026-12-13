@@ -156,6 +156,13 @@ storage:
     access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
     key-prefix: ${OSS_KEY_PREFIX:avatars}
 
+# 对话历史窗口：按估算 token 裁剪，而不是固定条数。
+# 固定条数下，一条长消息能独吞整个窗口；6 条又只够约 3 个来回，对话稍长就失忆。
+chat:
+  history:
+    max-tokens: ${CHAT_HISTORY_MAX_TOKENS:2000}
+    max-messages: ${CHAT_HISTORY_MAX_MESSAGES:20}
+
 # 会话导出：字体只缓存字节数组，每次导出新建 BaseFont；并发超限返回 429。
 export:
   # 单次导出的消息条数上限，超出只导最近 N 条并在文件头注明。
