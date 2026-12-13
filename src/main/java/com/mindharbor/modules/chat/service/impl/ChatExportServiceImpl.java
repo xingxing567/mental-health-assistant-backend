@@ -26,6 +26,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -99,6 +101,9 @@ public class ChatExportServiceImpl implements ChatExportService {
 
     private final long acquireTimeoutSeconds;
 
+    /** 单次导出的消息条数上限；超出只导最近这么多条。 */
+    private final int maxMessages;
+
     /** 只缓存字体字节，volatile 保证多线程安全发布。 */
     private volatile FontResource fontResource;
 
@@ -108,30 +113,48 @@ public class ChatExportServiceImpl implements ChatExportService {
             CurrentUserProvider currentUserProvider,
             @Value("${export.pdf.font-path:}") String configuredFontPath,
             @Value("${export.pdf.max-concurrent:2}") int maxConcurrent,
-            @Value("${export.pdf.acquire-timeout-seconds:2}") long acquireTimeoutSeconds) {
+            @Value("${export.pdf.acquire-timeout-seconds:2}") long acquireTimeoutSeconds,
+            @Value("${export.max-messages:5000}") int maxMessages) {
         this.chatSessionMapper = chatSessionMapper;
         this.chatMessageMapper = chatMessageMapper;
         this.currentUserProvider = currentUserProvider;
         this.configuredFontPath = configuredFontPath;
         this.exportSemaphore = new Semaphore(Math.max(maxConcurrent, 1));
         this.acquireTimeoutSeconds = acquireTimeoutSeconds;
+        // 配置成 0 或负数会让导出变成空文件，兜到至少 1 条。
+        this.maxMessages = Math.max(maxMessages, 1);
     }
 
     @Override
     public ChatExportFileVO export(long sessionId, String format) {
         ChatSession session = getOwnedSession(sessionId);
-        List<ChatMessage> history = chatMessageMapper.findBySessionIdOrderByCreatedAtAsc(sessionId);
+
+        // 多取 1 条：它就是「是否被截断」的判据，省掉「不超限时还要 count 一次」。
+        List<ChatMessage> latest =
+                chatMessageMapper.findLatestBySessionId(sessionId, maxMessages + 1);
+        boolean truncated = latest.size() > maxMessages;
+
+        List<ChatMessage> history = new ArrayList<>(
+                truncated ? latest.subList(0, maxMessages) : latest);
+        // 查到的是倒序（最新的在前），导出要按时间正序读。
+        Collections.reverse(history);
+
+        String note = truncated
+                ? "本会话共 " + chatMessageMapper.countBySessionId(sessionId)
+                        + " 条消息，此处导出最近 " + maxMessages + " 条，更早的内容未包含。"
+                : null;
+
         String baseName = buildBaseName(session);
         if (FORMAT_PDF.equals(normalizeFormat(format))) {
             return new ChatExportFileVO(
                     baseName + ".pdf",
                     PDF_CONTENT_TYPE,
-                    renderPdf(session, history));
+                    renderPdf(session, history, note));
         }
         return new ChatExportFileVO(
                 baseName + ".txt",
                 TXT_CONTENT_TYPE,
-                renderTxt(session, history));
+                renderTxt(session, history, note));
     }
 
     private ChatSession getOwnedSession(long sessionId) {
@@ -169,10 +192,14 @@ public class ChatExportServiceImpl implements ChatExportService {
     }
 
     /** TXT 带 UTF-8 BOM，避免 Windows 记事本按本地编码打开导致中文乱码。 */
-    private byte[] renderTxt(ChatSession session, List<ChatMessage> history) {
+    private byte[] renderTxt(ChatSession session, List<ChatMessage> history, String note) {
         StringBuilder builder = new StringBuilder();
         builder.append("会话：").append(displayName(session)).append('\n');
-        builder.append("导出时间：").append(LocalDateTime.now().format(TIME_FORMAT)).append("\n\n");
+        builder.append("导出时间：").append(LocalDateTime.now().format(TIME_FORMAT)).append('\n');
+        if (note != null) {
+            builder.append(note).append('\n');
+        }
+        builder.append('\n');
         for (ChatMessage message : history) {
             builder.append(speaker(message)).append('：');
             builder.append(message.getContent() == null ? "" : message.getContent());
@@ -186,18 +213,18 @@ public class ChatExportServiceImpl implements ChatExportService {
         return content;
     }
 
-    private byte[] renderPdf(ChatSession session, List<ChatMessage> history) {
+    private byte[] renderPdf(ChatSession session, List<ChatMessage> history, String note) {
         if (!acquirePermit()) {
             throw new TooManyRequestsException(EXPORT_BUSY_MESSAGE);
         }
         try {
-            return buildPdf(session, history);
+            return buildPdf(session, history, note);
         } finally {
             exportSemaphore.release();
         }
     }
 
-    private byte[] buildPdf(ChatSession session, List<ChatMessage> history) {
+    private byte[] buildPdf(ChatSession session, List<ChatMessage> history, String note) {
         BaseFont baseFont = createBaseFont();
         Font titleFont = new Font(baseFont, PDF_TITLE_FONT_SIZE, Font.BOLD);
         Font metaFont = new Font(baseFont, PDF_META_FONT_SIZE, Font.NORMAL, Color.GRAY);
@@ -214,6 +241,9 @@ public class ChatExportServiceImpl implements ChatExportService {
             document.add(new Paragraph(
                     "导出时间：" + LocalDateTime.now().format(TIME_FORMAT),
                     metaFont));
+            if (note != null) {
+                document.add(new Paragraph(note, metaFont));
+            }
             document.add(Chunk.NEWLINE);
             for (ChatMessage message : history) {
                 document.add(new Paragraph(speaker(message), speakerFont));

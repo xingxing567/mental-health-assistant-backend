@@ -16,6 +16,19 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
 
     List<ChatMessage> findBySessionIdOrderByCreatedAtAsc(@Param("sessionId") Long sessionId);
 
+    /**
+     * 取会话最新的 limit 条消息（倒序）。
+     *
+     * <p>导出时用 {@code limit + 1} 调用：多出来的那一条就是「是否被截断」的判据，
+     * 比先 count 再查少一次数据库往返。
+     */
+    List<ChatMessage> findLatestBySessionId(
+            @Param("sessionId") Long sessionId,
+            @Param("limit") int limit);
+
+    /** 会话消息总数。只在导出被截断时用于拼「共 N 条」的提示。 */
+    long countBySessionId(@Param("sessionId") Long sessionId);
+
     int deleteBySessionId(@Param("sessionId") Long sessionId);
 
     int deleteExpiredBatch(

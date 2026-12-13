@@ -16,6 +16,21 @@
     ORDER BY created_at ASC
   </select>
 
+  <!-- 导出用：倒序取最近若干条。id 作为次序键，避免同一时间戳下顺序不稳定。 -->
+  <select id="findLatestBySessionId" resultType="com.mindharbor.modules.chat.entity.ChatMessage">
+    SELECT *
+    FROM chat_messages
+    WHERE session_id = #{sessionId}
+    ORDER BY created_at DESC, id DESC
+    LIMIT #{limit}
+  </select>
+
+  <select id="countBySessionId" resultType="long">
+    SELECT COUNT(*)
+    FROM chat_messages
+    WHERE session_id = #{sessionId}
+  </select>
+
   <delete id="deleteBySessionId">
     DELETE FROM chat_messages
     WHERE session_id = #{sessionId}
