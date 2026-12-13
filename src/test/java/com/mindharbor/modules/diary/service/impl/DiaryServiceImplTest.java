@@ -274,7 +274,7 @@ class DiaryServiceImplTest {
                         default -> throw new UnsupportedOperationException(method.getName());
                     });
 
-            return new AiConversationService(self[0]) {
+            return new AiConversationService(self[0], "", "") {
                 @Override
                 public String generate(String question, String context) {
                     calls++;

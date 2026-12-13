@@ -4,7 +4,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -32,10 +35,17 @@ public class AiConversationService {
     static final String USER_TEMPLATE =
             "当前时间：{time}\n参考资料：{context}\n用户问题：{question}";
 
+    private static final Logger log = LoggerFactory.getLogger(AiConversationService.class);
+
     private final ChatClient chatClient;
 
-    public AiConversationService(ChatClient.Builder builder) {
+    public AiConversationService(
+            ChatClient.Builder builder,
+            @Value("${spring.ai.openai.base-url:}") String baseUrl,
+            @Value("${spring.ai.openai.chat.options.model:}") String model) {
         this.chatClient = builder.defaultSystem(SYSTEM_PROMPT).build();
+        // 启动打一行：以后确认「模型到底生效没」不用再进容器 printenv
+        log.info("[ai] 模型配置已加载: model={}, baseUrl={}", model, baseUrl);
     }
 
     /** 单轮生成，参考资料由业务层检索后注入。 */

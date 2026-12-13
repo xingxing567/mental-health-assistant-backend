@@ -31,6 +31,10 @@ public class ArticleServiceImpl implements ArticleService {
 
     private static final TypeReference<List<ArticleCacheEntry>> LIST_TYPE = new TypeReference<>() { };
 
+    private static final String STATUS_DRAFT = "DRAFT";
+
+    private static final String STATUS_PUBLISHED = "PUBLISHED";
+
     /**
      * 文章正文白名单：只放行富文本编辑器会产出的排版标签。
      * 图片、视频、iframe、表单元素一律剥掉——正文没有上传通道，这些标签只可能是外来注入。
@@ -80,7 +84,7 @@ public class ArticleServiceImpl implements ArticleService {
         }
         return cacheService.loadWithSingleFlight(CacheKeys.ARTICLE_LIST, this::readListCache, () -> {
             // 与关键词搜索、管理端列表保持同样的排序，避免缓存重建后顺序变化。
-            List<Article> articles = articleMapper.findAllByOrderByUpdatedAtDesc();
+            List<Article> articles = articleMapper.findPublishedOrderByUpdatedAtDesc();
             cacheService.put(CacheKeys.ARTICLE_LIST, articles.stream().map(ArticleCacheEntry::from).toList(),
                     cacheProperties.article().ttlSeconds(), cacheProperties.article().jitterSeconds());
             return articles;
@@ -99,7 +103,7 @@ public class ArticleServiceImpl implements ArticleService {
             return list();
         }
 
-        return articleMapper.findByTitleContainingIgnoreCaseOrderByUpdatedAtDesc(keyword.trim());
+        return articleMapper.findPublishedByTitleContaining(keyword.trim());
     }
 
     @Override
@@ -113,7 +117,7 @@ public class ArticleServiceImpl implements ArticleService {
                         config.missingTtlSeconds(), config.missingJitterSeconds()),
                 () -> readDetailCache(detailKey),
                 ArticleCacheEntry::from,
-                () -> articleMapper.findById(id).orElse(null));
+                () -> articleMapper.findPublishedById(id).orElse(null));
         if (article == null) {
             throw new ResourceNotFoundException("文章不存在");
         }
@@ -136,6 +140,8 @@ public class ArticleServiceImpl implements ArticleService {
     public Article create(ArticleRequest request) {
         Article article = new Article();
         apply(article, request);
+        // 新建一律先落草稿：发布是列表里的独立动作，避免误点直接把半成品推给用户
+        article.setStatus(normalizeStatus(request.getStatus()));
         article.setUpdatedBy(currentUserName());
         articleMapper.insert(article);
         cacheService.deleteAfterCommit(CacheKeys.ARTICLE_LIST, CacheKeys.articleMissing(article.getId()));
@@ -167,6 +173,25 @@ public class ArticleServiceImpl implements ArticleService {
 
     @Override
     @Transactional
+    public Article publish(Long id) {
+        Article article = articleMapper.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("文章不存在"));
+        if (STATUS_PUBLISHED.equals(article.getStatus())) {
+            // 已发布就原样返回，重复点击不该刷新时间、也不该再记一条操作日志
+            return article;
+        }
+        article.setStatus(STATUS_PUBLISHED);
+        article.setUpdatedAt(java.time.Instant.now());
+        article.setUpdatedBy(currentUserName());
+        articleMapper.updateById(article);
+        cacheService.deleteAfterCommit(CacheKeys.ARTICLE_LIST, CacheKeys.articleDetail(id));
+        adminOperationLogService.record(
+                AdminOperationLog.Type.ARTICLE, "article", id, "发布科普文章");
+        return article;
+    }
+
+    @Override
+    @Transactional
     public void delete(Long id) {
         articleMapper.deleteById(id);
         cacheService.deleteAfterCommit(
@@ -180,6 +205,11 @@ public class ArticleServiceImpl implements ArticleService {
         article.setTitle(request.getTitle());
         article.setSummary(request.getSummary());
         article.setContent(sanitizeContent(request.getContent()));
+    }
+
+    /** 只认 PUBLISHED，其余一律当草稿——脏值不能把未完成的内容意外暴露给用户。 */
+    private static String normalizeStatus(String status) {
+        return STATUS_PUBLISHED.equalsIgnoreCase(status) ? STATUS_PUBLISHED : STATUS_DRAFT;
     }
 
     /**

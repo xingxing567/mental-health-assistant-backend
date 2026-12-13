@@ -33,9 +33,9 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     latest_message_at TIMESTAMP(6),
     context_cleared BOOLEAN NOT NULL DEFAULT FALSE,
     high_risk BOOLEAN NOT NULL DEFAULT FALSE,
-    mode VARCHAR(32) NOT NULL DEFAULT 'COMPANION',
     pinned BOOLEAN NOT NULL DEFAULT FALSE,
     archived BOOLEAN NOT NULL DEFAULT FALSE,
+    mode VARCHAR(32) NOT NULL DEFAULT 'COMPANION',
     PRIMARY KEY (id),
     KEY idx_chat_sessions_user_id (user_id),
     CONSTRAINT fk_chat_sessions_user
@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS articles (
     content LONGTEXT,
     updated_at TIMESTAMP(6) NOT NULL,
     updated_by VARCHAR(255),
+    status VARCHAR(16) NOT NULL DEFAULT 'PUBLISHED',
     PRIMARY KEY (id)
 ) ENGINE = InnoDB;
 
@@ -139,6 +140,8 @@ CREATE TABLE IF NOT EXISTS diaries (
     content LONGTEXT NOT NULL,
     emotion VARCHAR(32) NOT NULL,
     created_at TIMESTAMP(6) NOT NULL,
+    analysis TEXT COMMENT 'AI 分析结果，内容改动时清空',
+    analyzed_at TIMESTAMP(6) NULL DEFAULT NULL COMMENT '最近一次分析时间',
     PRIMARY KEY (id),
     KEY idx_diaries_user_id (user_id),
     CONSTRAINT fk_diaries_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
@@ -319,10 +322,10 @@ CREATE TABLE IF NOT EXISTS risk_alerts (
     publish_status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
     publish_attempts INT NOT NULL DEFAULT 0,
     archived_at TIMESTAMP(6) NULL,
-    handle_result VARCHAR(32) NULL,
-    handle_note VARCHAR(200) NULL,
-    handled_by BIGINT NULL,
     created_at TIMESTAMP(6) NOT NULL,
+    handle_result VARCHAR(32) NULL COMMENT '处理方式：CONTACTED/FAMILY_NOTIFIED/REFERRED/OBSERVING/FALSE_ALARM',
+    handle_note VARCHAR(200) NULL COMMENT '处理备注',
+    handled_by BIGINT NULL COMMENT '处理人（管理员用户编号）',
     PRIMARY KEY (id),
     UNIQUE KEY uk_risk_alerts_alert_id (alert_id),
     KEY idx_risk_alerts_publish (publish_status, created_at),

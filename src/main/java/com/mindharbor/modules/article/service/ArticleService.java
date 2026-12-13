@@ -18,6 +18,9 @@ public interface ArticleService {
 
     Article update(Long id, ArticleRequest request);
 
+    /** 把草稿改为已发布，对用户端可见。已发布的重复调用直接返回，不改状态。 */
+    Article publish(Long id);
+
     void delete(Long id);
 
 }

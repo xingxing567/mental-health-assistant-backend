@@ -24,6 +24,9 @@ public class Article {
 
     private String content;
 
+    /** 发布状态：DRAFT 仅管理员可见，PUBLISHED 对用户公开。 */
+    private String status;
+
     private Instant updatedAt = Instant.now();
 
     private String updatedBy;

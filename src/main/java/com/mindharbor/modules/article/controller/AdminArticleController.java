@@ -50,6 +50,13 @@ public class AdminArticleController {
         return ApiResponse.ok(articleService.update(articleId, request));
     }
 
+    /** 草稿转发布。列表里的「发布」按钮走这里，和编辑保存分开，避免误发。 */
+    @PostMapping("/{articleId}/publish")
+    public ApiResponse<Article> publish(@PathVariable Long articleId) {
+        log.info("Publish psychology article, articleId={}", articleId);
+        return ApiResponse.ok(articleService.publish(articleId));
+    }
+
     @DeleteMapping("/{articleId}")
     public ApiResponse<Void> delete(@PathVariable Long articleId) {
         log.info("Delete psychology article, articleId={}", articleId);
