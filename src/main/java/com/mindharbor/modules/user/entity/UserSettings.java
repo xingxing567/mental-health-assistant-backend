@@ -1,6 +1,8 @@
 package com.mindharbor.modules.user.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.Instant;
@@ -36,10 +38,17 @@ public class UserSettings {
 
     private boolean crisisTip = true;
 
-    /** 助手昵称：null = 未设置（前端回退默认「心岛」）；仅本人对话内生效。 */
+    /**
+     * 助手昵称：null = 未设置（前端回退默认「心岛」）；仅本人对话内生效。
+     * <p>updateStrategy=IGNORED：null 是「清除」的合法值，必须写库——
+     * MyBatis-Plus 默认 NOT_NULL 策略会把 null 字段从 UPDATE 里静默剔除，
+     * 导致「清除」变成空操作（2026-12-15 实测踩坑）。
+     */
+    @TableField(updateStrategy = FieldStrategy.IGNORED)
     private String assistantName;
 
-    /** 助手头像相对路径（/uploads/avatars/<uuid>），null = 未设置。 */
+    /** 助手头像相对路径（/uploads/avatars/<uuid>），null = 未设置。清除语义同上。 */
+    @TableField(updateStrategy = FieldStrategy.IGNORED)
     private String assistantAvatar;
 
     private Instant updatedAt = Instant.now();

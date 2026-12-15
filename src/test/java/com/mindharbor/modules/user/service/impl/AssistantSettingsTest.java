@@ -6,10 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.mindharbor.common.storage.AvatarContent;
 import com.mindharbor.common.storage.AvatarStorage;
 import com.mindharbor.modules.user.dto.UserSettingsRequest;
 import com.mindharbor.modules.user.entity.UserSettings;
+import java.lang.reflect.Field;
 import com.mindharbor.modules.user.mapper.UserSettingsMapper;
 import com.mindharbor.modules.user.vo.UserSettingsVO;
 import com.mindharbor.security.CurrentUserProvider;
@@ -162,6 +165,19 @@ class AssistantSettingsTest {
                 IllegalArgumentException.class,
                 () -> service(mapper, storage).updateAssistantAvatar(file));
         assertTrue(storage.saved.isEmpty(), "被拒绝的上传不得落盘");
+    }
+
+    @Test
+    @DisplayName("清除依赖 null 写库：两字段的 updateById 策略必须为 IGNORED（否则 null 被静默剔除，清除变空操作）")
+    void nullFieldsMustBeWritableOnUpdate() throws Exception {
+        for (String name : List.of("assistantName", "assistantAvatar")) {
+            Field field = UserSettings.class.getDeclaredField(name);
+            TableField annotation = field.getAnnotation(TableField.class);
+            assertTrue(annotation != null,
+                    name + " 缺少 @TableField 注解——清除（置 null）将无法写库");
+            assertEquals(FieldStrategy.IGNORED, annotation.updateStrategy(),
+                    name + " 的 updateStrategy 必须是 IGNORED：MyBatis-Plus 默认 NOT_NULL 会把 null 从 UPDATE 剔除");
+        }
     }
 
     // ---------- 测试替身 ----------
