@@ -30,4 +30,15 @@ public class UserSettingsRequest {
     private Boolean messageSound;
 
     private Boolean crisisTip;
+
+    /**
+     * 助手昵称：null = 不修改；空串 = 清除回默认；否则 trim 后 1~12 个字符。
+     */
+    private String assistantName;
+
+    /**
+     * 助手头像：仅空串有意义 = 清除（同时删除文件）；头像上传走
+     * POST /users/me/assistant-avatar，任何非空值都会被拒绝，防止伪造路径。
+     */
+    private String assistantAvatar;
 }

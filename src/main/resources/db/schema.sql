@@ -166,6 +166,8 @@ CREATE TABLE IF NOT EXISTS user_settings (
     font_scale VARCHAR(32) NOT NULL DEFAULT 'MEDIUM',
     message_sound TINYINT(1) NOT NULL DEFAULT 1,
     crisis_tip TINYINT(1) NOT NULL DEFAULT 1,
+    assistant_name VARCHAR(24) NULL,
+    assistant_avatar VARCHAR(255) NULL,
     updated_at TIMESTAMP(6) NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_user_settings_user_id (user_id),

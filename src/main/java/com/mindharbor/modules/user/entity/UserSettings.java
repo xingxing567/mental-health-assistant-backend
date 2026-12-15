@@ -36,6 +36,12 @@ public class UserSettings {
 
     private boolean crisisTip = true;
 
+    /** 助手昵称：null = 未设置（前端回退默认「心岛」）；仅本人对话内生效。 */
+    private String assistantName;
+
+    /** 助手头像相对路径（/uploads/avatars/<uuid>），null = 未设置。 */
+    private String assistantAvatar;
+
     private Instant updatedAt = Instant.now();
 
     public enum ChatMode {

@@ -24,5 +24,9 @@ public class UserSettingsVO {
 
     private boolean crisisTip;
 
+    private String assistantName;
+
+    private String assistantAvatar;
+
     private Instant updatedAt;
 }

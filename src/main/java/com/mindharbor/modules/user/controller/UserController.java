@@ -5,7 +5,9 @@ import com.mindharbor.modules.user.dto.LoginRequest;
 import com.mindharbor.modules.user.dto.PasswordUpdateRequest;
 import com.mindharbor.modules.user.dto.ProfileUpdateRequest;
 import com.mindharbor.modules.user.dto.RegisterRequest;
+import com.mindharbor.modules.user.service.UserSettingsService;
 import com.mindharbor.modules.user.service.UserService;
+import com.mindharbor.modules.user.vo.UserSettingsVO;
 import com.mindharbor.modules.user.vo.AuthResultVO;
 import com.mindharbor.modules.user.vo.UserVO;
 import com.mindharbor.security.JwtCookieWriter;
@@ -29,16 +31,19 @@ public class UserController {
     private static final Logger log = LoggerFactory.getLogger(UserController.class);
 
     private final UserService userService;
+    private final UserSettingsService userSettingsService;
     private final JwtTokenService jwtTokenService;
     private final JwtCookieWriter jwtCookieWriter;
 
     public UserController(
             UserService userService,
             JwtTokenService jwtTokenService,
-            JwtCookieWriter jwtCookieWriter) {
+            JwtCookieWriter jwtCookieWriter,
+            UserSettingsService userSettingsService) {
         this.userService = userService;
         this.jwtTokenService = jwtTokenService;
         this.jwtCookieWriter = jwtCookieWriter;
+        this.userSettingsService = userSettingsService;
     }
 
     @PostMapping("/auth/register")
@@ -88,6 +93,13 @@ public class UserController {
     public ApiResponse<UserVO> updateAvatar(@RequestPart("file") MultipartFile file) {
         log.info("Update current user avatar");
         return ApiResponse.ok(userService.updateAvatar(file));
+    }
+
+    /** 上传/更换 AI 助手头像（仅当前用户自己的对话生效）。 */
+    @PostMapping("/users/me/assistant-avatar")
+    public ApiResponse<UserSettingsVO> updateAssistantAvatar(@RequestPart("file") MultipartFile file) {
+        log.info("Update current user assistant avatar");
+        return ApiResponse.ok(userSettingsService.updateAssistantAvatar(file));
     }
 
     @PutMapping("/users/me/password")
