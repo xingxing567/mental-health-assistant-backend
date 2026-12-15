@@ -154,6 +154,12 @@ public class AssessmentServiceImpl implements AssessmentService {
         scale.setApplicableScene(request.getApplicableScene());
         scale.setPublished(false);
         assessmentScaleMapper.insert(scale);
+        // 新增/编辑基本信息原先没有写审计，只有发布/删除/维护题目会留痕；补上后才能追溯量表基本信息被谁改过。
+        adminOperationLogService.record(
+                AdminOperationLog.Type.SCALE,
+                "assessment_scale",
+                scale.getId(),
+                "新增量表");
         return scale;
     }
 
@@ -165,6 +171,11 @@ public class AssessmentServiceImpl implements AssessmentService {
         scale.setDescription(request.getDescription());
         scale.setApplicableScene(request.getApplicableScene());
         assessmentScaleMapper.updateById(scale);
+        adminOperationLogService.record(
+                AdminOperationLog.Type.SCALE,
+                "assessment_scale",
+                scale.getId(),
+                "编辑量表基本信息");
         return scale;
     }
 

@@ -2,6 +2,8 @@ package com.mindharbor.modules.risk.service.impl;
 
 import com.mindharbor.common.PageResult;
 import com.mindharbor.common.ResourceNotFoundException;
+import com.mindharbor.modules.admin.entity.AdminOperationLog;
+import com.mindharbor.modules.admin.service.AdminOperationLogService;
 import com.mindharbor.modules.risk.dto.RiskAlertHandleRequest;
 import com.mindharbor.modules.risk.entity.RiskAlert;
 import com.mindharbor.modules.risk.mapper.RiskAlertDailyStatMapper;
@@ -42,15 +44,19 @@ public class AdminRiskAlertServiceImpl implements AdminRiskAlertService {
 
     private final UserMapper userMapper;
 
+    private final AdminOperationLogService adminOperationLogService;
+
     public AdminRiskAlertServiceImpl(
             RiskAlertMapper riskAlertMapper,
             RiskAlertDailyStatMapper dailyStatMapper,
             CurrentUserProvider currentUserProvider,
-            UserMapper userMapper) {
+            UserMapper userMapper,
+            AdminOperationLogService adminOperationLogService) {
         this.riskAlertMapper = riskAlertMapper;
         this.dailyStatMapper = dailyStatMapper;
         this.currentUserProvider = currentUserProvider;
         this.userMapper = userMapper;
+        this.adminOperationLogService = adminOperationLogService;
     }
 
     @Override
@@ -108,6 +114,12 @@ public class AdminRiskAlertServiceImpl implements AdminRiskAlertService {
                 normalizeNote(request.getHandleNote()),
                 currentUserProvider.getUserId(),
                 Instant.now());
+        // 处理预警属于管理员人工处置动作，必须留审计；摘要只记录结论，不写处理备注（可能含敏感信息）。
+        adminOperationLogService.record(
+                AdminOperationLog.Type.RISK_ALERT,
+                "risk_alert",
+                id,
+                "处理高危预警，结论变更为 " + request.getHandleResult().name());
     }
 
     /** 空白备注存 null 而不是空串，便于前端区分「没写」与「写了空」。 */

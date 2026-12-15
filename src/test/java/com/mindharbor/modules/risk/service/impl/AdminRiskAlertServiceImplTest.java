@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mindharbor.common.PageResult;
 import com.mindharbor.common.ResourceNotFoundException;
+import com.mindharbor.modules.admin.entity.AdminOperationLog;
+import com.mindharbor.modules.admin.service.AdminOperationLogService;
 import com.mindharbor.modules.risk.dto.RiskAlertHandleRequest;
 import com.mindharbor.modules.risk.entity.HandleResult;
 import com.mindharbor.modules.risk.entity.RiskAlert;
@@ -39,6 +41,9 @@ class AdminRiskAlertServiceImplTest {
 
     /** 记录 markHandled 收到的实参，供断言处理方式/备注/处理人。 */
     private Object[] handledArgs = new Object[0];
+
+    /** 记录 record 收到的实参，供断言审计日志的类型/目标/摘要。 */
+    private final List<Object[]> logCalls = new ArrayList<>();
 
     /** 批量账号查询的返回；置空可模拟「用户已注销、账号查不到」。 */
     private List<User> accountRows = List.of(account(9L, "risktest"));
@@ -132,6 +137,7 @@ class AdminRiskAlertServiceImplTest {
         request.setHandleResult(HandleResult.CONTACTED);
 
         assertThrows(ResourceNotFoundException.class, () -> service().handle(99L, request));
+        assertTrue(logCalls.isEmpty(), "预警不存在时不应写审计日志");
     }
 
     @Test
@@ -148,6 +154,23 @@ class AdminRiskAlertServiceImplTest {
         assertEquals("已电话联系，情绪稳定", handledArgs[2], "备注要去掉首尾空白");
         assertEquals(Long.valueOf(ADMIN_ID), handledArgs[3], "处理人取自当前登录管理员");
         assertNotNull(handledArgs[4], "要带上处理时间");
+    }
+
+    @Test
+    @DisplayName("处理预警后写审计日志：类型、目标与结论")
+    void handleWritesOperationLog() {
+        existingAlert = new RiskAlert();
+        RiskAlertHandleRequest request = new RiskAlertHandleRequest();
+        request.setHandleResult(HandleResult.FAMILY_NOTIFIED);
+        request.setHandleNote("已通知辅导员");
+
+        service().handle(7L, request);
+
+        assertEquals(1, logCalls.size());
+        assertEquals(AdminOperationLog.Type.RISK_ALERT, logCalls.get(0)[0]);
+        assertEquals("risk_alert", logCalls.get(0)[1]);
+        assertEquals(7L, logCalls.get(0)[2]);
+        assertEquals("处理高危预警，结论变更为 FAMILY_NOTIFIED", logCalls.get(0)[3]);
     }
 
     @Test
@@ -215,6 +238,19 @@ class AdminRiskAlertServiceImplTest {
                     }
                     return accountRows;
                 });
-        return new AdminRiskAlertServiceImpl(alertMapper, statMapper, admin(ADMIN_ID), userMapper);
+        AdminOperationLogService logService = (AdminOperationLogService) Proxy.newProxyInstance(
+                AdminOperationLogService.class.getClassLoader(),
+                new Class<?>[] {AdminOperationLogService.class},
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == Object.class) {
+                        return null;
+                    }
+                    if ("record".equals(method.getName())) {
+                        logCalls.add(args);
+                        return null;
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        return new AdminRiskAlertServiceImpl(alertMapper, statMapper, admin(ADMIN_ID), userMapper, logService);
     }
 }

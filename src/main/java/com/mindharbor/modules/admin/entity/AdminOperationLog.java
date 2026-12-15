@@ -41,6 +41,7 @@ public class AdminOperationLog {
         NOTIFICATION,
         SENSITIVE_WORD,
         FEEDBACK,
+        RISK_ALERT,
         SYSTEM_SETTING
     }
 }
