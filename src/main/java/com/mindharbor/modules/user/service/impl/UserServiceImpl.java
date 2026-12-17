@@ -21,8 +21,12 @@ import com.mindharbor.modules.user.vo.UserVO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.io.ByteArrayInputStream;
 import java.util.List;
+import java.time.Duration;
 import java.time.Instant;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import com.mindharbor.security.CurrentUserProvider;
@@ -43,6 +47,11 @@ public class UserServiceImpl implements UserService {
     private static final long LOCK_MINUTES = 15;
 
     private static final long MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
+    /** 注销冷静期天数：申请后 7 天内重新登录即取消注销，到期由定时任务执行最终匿名化。 */
+    public static final long DELETION_COOLING_OFF_DAYS = 7;
+
+    private static final Duration DELETION_COOLING_OFF = Duration.ofDays(DELETION_COOLING_OFF_DAYS);
 
     /** 头像文件名由服务端生成，固定为 UUID + 扩展名，据此拒绝任何拼接出的越权路径。 */
     private static final Pattern AVATAR_FILENAME_PATTERN = Pattern.compile(
@@ -104,6 +113,11 @@ public class UserServiceImpl implements UserService {
         User user = userMapper.findByUsername(request.getUsername())
                 .orElseThrow(() -> new IllegalArgumentException("用户名或密码错误"));
 
+        // 最终注销时密码哈希已清成不可匹配值，直接给出明确提示，不再走 BCrypt 校验。
+        if (user.getStatus() == User.Status.CLOSED) {
+            throw new IllegalArgumentException("账号已注销，无法登录");
+        }
+
         // 锁定检查必须排在密码校验之前：否则错误密码会先进入失败分支，
         // 锁定就只拦得住本人用正确密码登录，对持续爆破完全无效。
         if (isLocked(user)) {
@@ -115,11 +129,21 @@ public class UserServiceImpl implements UserService {
             throw new IllegalArgumentException("用户名或密码错误");
         }
 
-        if (user.getStatus() == User.Status.CLOSED) {
-            throw new IllegalArgumentException("账号已注销，无法登录");
-        }
-
-        if (user.getStatus() != User.Status.ACTIVE) {
+        boolean deletionCancelled = false;
+        if (user.getStatus() == User.Status.PENDING_DELETION) {
+            Instant requestedAt = user.getDeactivatedAt();
+            Instant dueAt = requestedAt == null ? null : requestedAt.plus(DELETION_COOLING_OFF);
+            if (dueAt == null || !Instant.now().isBefore(dueAt)) {
+                throw new IllegalArgumentException("注销申请已到期，账号无法登录");
+            }
+            // 取消注销必须放在 BCrypt 校验通过之后：否则任何人拿账号名就能撤销别人的注销申请。
+            if (userMapper.cancelDeletion(user.getId()) == 0) {
+                throw new IllegalArgumentException("账号状态已变化，请重新登录");
+            }
+            user.setStatus(User.Status.ACTIVE);
+            user.setDeactivatedAt(null);
+            deletionCancelled = true;
+        } else if (user.getStatus() != User.Status.ACTIVE) {
             throw new IllegalArgumentException("账号已被禁用");
         }
 
@@ -127,7 +151,9 @@ public class UserServiceImpl implements UserService {
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
         userMapper.updateLoginFailures(user.getId(), 0, null);
-        return toView(user);
+        UserVO view = toView(user);
+        view.setDeletionCancelled(deletionCancelled);
+        return view;
     }
 
     private boolean isLocked(User user) {
@@ -277,14 +303,73 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional
     public void deactivate() {
         User user = currentEntity();
-        String previousAvatar = user.getAvatarUrl();
-        String anonymizedUsername = "closed_" + user.getId();
-        userSettingsService.disableDataConsent(user.getId());
-        userMapper.markDeactivated(user.getId(), anonymizedUsername, Instant.now());
-        // 注销后 avatar_url 已置空，孤儿对象再无记录可说明归属，因此日志必须带 userId。
-        deleteAvatarResource(previousAvatar, user.getId());
+        if (user.getStatus() == User.Status.PENDING_DELETION) {
+            // 幂等：重复提交不刷新冷静期起点，避免到期时间被无限推迟。
+            return;
+        }
+        if (user.getStatus() != User.Status.ACTIVE) {
+            throw new IllegalArgumentException("当前账号状态不可申请注销");
+        }
+        if (userMapper.requestDeletion(user.getId(), Instant.now()) == 0) {
+            throw new IllegalArgumentException("账号状态已变化，请刷新后重试");
+        }
+    }
+
+    @Override
+    @Transactional
+    public boolean finalizeDeletion(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        User user = userMapper.findById(userId).orElse(null);
+        if (user == null || user.getStatus() != User.Status.PENDING_DELETION) {
+            return false;
+        }
+        String previousAccountAvatar = user.getAvatarUrl();
+        String anonymizedUsername = nextAnonymizedUsername(userId);
+        if (userMapper.finalizeDeletion(userId, anonymizedUsername) == 0) {
+            // 状态已被取消/并发处理：不清理任何设置，也不删文件。
+            return false;
+        }
+        // 同一个事务内清掉数据授权与助手形象；返回的助手头像路径待提交后再删文件。
+        String assistantAvatar = userSettingsService.clearPersonalOnDeletion(userId);
+        runAfterCommit(() -> {
+            // 文件删除不可回滚，必须等数据库提交成功后再做，避免回滚后图片丢失。
+            deleteAvatarResource(previousAccountAvatar, userId);
+            deleteAvatarResource(assistantAvatar, userId);
+        });
+        return true;
+    }
+
+    /** 匿名用户名默认 closed_<id>；若已被真实用户占用则追加随机后缀，避免唯一键冲突让注销失败。 */
+    private String nextAnonymizedUsername(Long userId) {
+        String base = "closed_" + userId;
+        if (userMapper.findByUsername(base).isEmpty()) {
+            return base;
+        }
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String candidate = base + "_" + UUID.randomUUID().toString().substring(0, 8);
+            if (userMapper.findByUsername(candidate).isEmpty()) {
+                return candidate;
+            }
+        }
+        return base + "_" + UUID.randomUUID();
+    }
+
+    private void runAfterCommit(Runnable task) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    task.run();
+                }
+            });
+            return;
+        }
+        task.run();
     }
 
     private UserVO toView(User user) {
@@ -328,15 +413,28 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public UserVO updateStatus(Long userId, UserStatusRequest request) {
+        if (request == null || request.getStatus() == null) {
+            throw new IllegalArgumentException("用户状态不能为空");
+        }
+        User.Status target = request.getStatus();
+        if (target != User.Status.ACTIVE && target != User.Status.DISABLED) {
+            throw new IllegalArgumentException("仅支持启用或禁用账号");
+        }
         User user = userMapper.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("用户不存在"));
-        user.setStatus(request.getStatus());
+        if (user.getStatus() == User.Status.CLOSED) {
+            throw new IllegalArgumentException("已注销账号不可恢复");
+        }
+        if (user.getStatus() == User.Status.PENDING_DELETION) {
+            throw new IllegalArgumentException("账号处于注销冷静期，不可变更状态");
+        }
+        user.setStatus(target);
         userMapper.updateById(user);
         adminOperationLogService.record(
                 AdminOperationLog.Type.USER,
                 "user",
                 user.getId(),
-                request.getStatus() == User.Status.DISABLED ? "禁用账号" : "启用账号");
+                target == User.Status.DISABLED ? "禁用账号" : "启用账号");
         return toView(user);
     }
 }

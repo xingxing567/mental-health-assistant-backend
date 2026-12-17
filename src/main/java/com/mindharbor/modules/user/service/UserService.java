@@ -27,8 +27,14 @@ public interface UserService {
 
     void updatePassword(PasswordUpdateRequest request);
 
-    /** 注销当前账号：只做匿名化，不删除会话、日记与测评记录。 */
+    /** 申请注销当前账号：进入 7 天冷静期，期间重新登录即可取消，暂不清除资料。 */
     void deactivate();
+
+    /**
+     * 到期执行注销：把 PENDING_DELETION 账号匿名化为 CLOSED，并清理密码、助手形象与头像文件。
+     * 只处理仍处于 PENDING_DELETION 的账号；其它状态返回 false 且不做任何修改。
+     */
+    boolean finalizeDeletion(Long userId);
 
     PageResult<UserVO> listUsers(int page, int size, String nickname);
 

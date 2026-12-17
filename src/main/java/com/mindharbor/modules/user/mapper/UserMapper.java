@@ -48,17 +48,40 @@ public interface UserMapper extends BaseMapper<User> {
             @Param("lockedUntil") Instant lockedUntil);
 
     /**
-     * 注销账号：只改写身份字段并置为 CLOSED，会话、日记与测评数据保持不变。
+     * 申请注销：ACTIVE → PENDING_DELETION，记录冷静期起点，暂不改写任何资料。
+     * 带原状态条件，避免并发重复申请/覆盖已禁用或已注销状态。
+     */
+    @Update("UPDATE users SET status = 'PENDING_DELETION', deactivated_at = #{requestedAt} "
+            + "WHERE id = #{id} AND status = 'ACTIVE'")
+    int requestDeletion(@Param("id") Long id, @Param("requestedAt") Instant requestedAt);
+
+    /**
+     * 冷静期内重新登录：取消注销恢复 ACTIVE 并清空申请时间；同时复位登录失败计数，
+     * 防止取消注销后仍被此前的失败次数/锁定拖累。
+     */
+    @Update("UPDATE users SET status = 'ACTIVE', deactivated_at = NULL, "
+            + "failed_login_attempts = 0, locked_until = NULL "
+            + "WHERE id = #{id} AND status = 'PENDING_DELETION'")
+    int cancelDeletion(@Param("id") Long id);
+
+    /**
+     * 到期最终注销：只对 PENDING_DELETION 生效，改写身份字段并置为 CLOSED，
+     * 清除密码哈希（置不可匹配值 '!'）与全部资料列；业务数据保留但不再与身份关联。
      * 必须显式写 SQL，MyBatis-Plus 的 updateById 会忽略 null 字段，无法清空资料列。
      */
-    @Update("UPDATE users SET status = 'CLOSED', deactivated_at = #{deactivatedAt}, "
-            + "username = #{username}, nickname = NULL, avatar_url = NULL, gender = NULL, age = NULL, "
+    @Update("UPDATE users SET status = 'CLOSED', username = #{username}, "
+            + "nickname = NULL, avatar_url = NULL, gender = NULL, age = NULL, password_hash = '!', "
             + "failed_login_attempts = 0, locked_until = NULL "
-            + "WHERE id = #{id}")
-    int markDeactivated(
-            @Param("id") Long id,
-            @Param("username") String username,
-            @Param("deactivatedAt") Instant deactivatedAt);
+            + "WHERE id = #{id} AND status = 'PENDING_DELETION'")
+    int finalizeDeletion(@Param("id") Long id, @Param("username") String username);
+
+    /** 找出冷静期已到期的注销申请，供定时任务逐个执行最终匿名化。 */
+    @Select("SELECT id FROM users WHERE status = 'PENDING_DELETION' "
+            + "AND deactivated_at IS NOT NULL AND deactivated_at <= #{cutoff} "
+            + "ORDER BY id LIMIT #{limit}")
+    List<Long> findExpiredPendingDeletionIds(
+            @Param("cutoff") Instant cutoff,
+            @Param("limit") int limit);
 
     /**
      * 换头像的条件更新：仅当库内头像仍是本次读到的旧值时写入新值。

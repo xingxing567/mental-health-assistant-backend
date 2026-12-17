@@ -26,4 +26,7 @@ public class UserVO {
     private String role;
 
     private String status;
+
+    /** 仅登录响应使用：本次登录取消了一条冷静期内的注销申请，前端据此提示。 */
+    private boolean deletionCancelled;
 }

@@ -40,7 +40,10 @@ public class User {
 
     private Instant lockedUntil;
 
-    /** 注销时间，仅注销账号有值；注销只做匿名化，不删除业务数据。 */
+    /**
+     * 注销申请时间（7 天冷静期起点）；取消注销时清空，到期注销为 CLOSED 后保留。
+     * 注销只做匿名化，不删除业务数据。
+     */
     private Instant deactivatedAt;
 
     private Instant createdAt = Instant.now();
@@ -53,6 +56,8 @@ public class User {
     public enum Status {
         ACTIVE,
         DISABLED,
+        /** 已提交注销申请、处于 7 天冷静期：不可调用业务接口，重新登录即取消。 */
+        PENDING_DELETION,
         CLOSED
     }
 }

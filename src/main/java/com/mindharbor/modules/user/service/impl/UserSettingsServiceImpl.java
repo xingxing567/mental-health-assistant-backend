@@ -11,6 +11,7 @@ import com.mindharbor.security.CurrentUserProvider;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -106,6 +107,25 @@ public class UserSettingsServiceImpl implements UserSettingsService {
             settings.setUpdatedAt(Instant.now());
             userSettingsMapper.updateById(settings);
         });
+    }
+
+    @Override
+    public String clearPersonalOnDeletion(Long userId) {
+        if (userId == null) {
+            return null;
+        }
+        Optional<UserSettings> existing = userSettingsMapper.findByUserId(userId);
+        if (existing.isEmpty()) {
+            return null;
+        }
+        UserSettings settings = existing.get();
+        String assistantAvatar = settings.getAssistantAvatar();
+        settings.setDataConsent(false);
+        settings.setAssistantName(null);
+        settings.setAssistantAvatar(null);
+        settings.setUpdatedAt(Instant.now());
+        userSettingsMapper.updateById(settings);
+        return assistantAvatar;
     }
 
     private UserSettings findOrDefault(Long userId) {
