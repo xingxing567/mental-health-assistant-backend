@@ -201,6 +201,44 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /users/me/assistant-avatar:
+    post:
+      tags: [User Settings]
+      summary: 上传或更换 AI 助手头像
+      description: |-
+        使用 multipart/form-data 上传，字段名固定为 file，仅接受 image/jpeg、image/png、image/webp，单文件最大 2MB（服务端按实际字节计数），类型不符或超限返回 400。
+        与用户头像共用同一套头像存储与读取地址（GET /uploads/avatars/{filename}）：storage.type=local 时写 storage.local.directory，oss 时写阿里云 OSS 私有 bucket；
+        文件以随机 UUID 命名，数据库 user_settings.assistant_avatar 只保存 /uploads/avatars/<文件名> 相对路径。
+        上传成功后 data 为更新后的个人设置（assistantAvatar 为新路径），旧助手头像文件会被删除（清理失败只记日志，不影响本次上传）。
+        助手头像与助手昵称仅对当前用户自己的对话与个人中心生效；清除助手头像请调用 PUT /users/me/settings 并传 assistantAvatar=""。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: JPG、PNG 或 WEBP 图片，最大 2MB
+      responses:
+        '200':
+          description: 上传成功，data 为更新后的个人设置
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/UserSettings' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /uploads/avatars/{filename}:
     get:
       tags: [User]
@@ -533,7 +571,7 @@ paths:
     get:
       tags: [Admin User]
       summary: 管理员查询用户列表
-      description: 仅 ADMIN 角色可调用，不返回聊天明文内容。
+      description: 仅 ADMIN 角色可调用，不返回聊天明文内容。用户 status 可能为 ACTIVE、DISABLED、PENDING_DELETION（注销冷静期）或 CLOSED（已最终注销，业务数据仍可查询）。
       parameters:
         - name: page
           in: query
@@ -1024,6 +1062,20 @@ paths:
         '200': { $ref: '#/components/responses/Success' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /admin/articles/{articleId}/publish:
+    post:
+      tags: [Admin Article]
+      summary: 管理员发布科普文章（草稿转已发布）
+      description: |
+        列表里的「发布」按钮走这里，与编辑保存分开。已发布的文章重复调用按原样返回（不刷新 updatedAt、不再记操作日志）；
+        发布成功会失效文章列表与详情缓存，并记录一条操作日志（type=ARTICLE）。
+      parameters:
+        - $ref: '#/components/parameters/ArticleId'
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /admin/statistics/overview:
     get:
       tags: [Admin Statistics]
@@ -1399,7 +1451,7 @@ paths:
     get:
       tags: [User Settings]
       summary: 查询个人设置
-      description: 未初始化时返回默认值：温柔陪伴、常速输出、永久保存对话、数据授权关闭、浅色主题、中号字号、提示音开启、危机提示开启。
+      description: 未初始化时返回默认值：温柔陪伴、常速输出、永久保存对话、数据授权关闭、浅色主题、中号字号、提示音开启、危机提示开启；助手昵称 assistantName 与助手头像 assistantAvatar 未设置时为 null。
       responses:
         '200':
           description: 查询成功
@@ -1438,14 +1490,17 @@ paths:
   /users/me/deactivate:
     post:
       tags: [User Settings]
-      summary: 注销账号（匿名化保留）
+      summary: 申请注销账号（7 天冷静期，到期后匿名化保留）
       description: |
-        注销采用匿名化保留，不物理删除会话、消息、日记、测评与收藏数据。
-        服务端只改写 users 一行：status=CLOSED、写入 deactivated_at、username 改为 closed_{id}，
-        并清空 nickname、avatar_url、gender、age，重置登录失败计数与锁定状态；随后删除头像文件（失败只记日志）。
-        注销成功后清除登录 Cookie，旧 Cookie 在令牌过期前即失效。前端必须先二次确认。
+        提交注销申请后账号进入 7 天冷静期：status=PENDING_DELETION，deactivated_at 记录申请时间；本接口同时清除登录 Cookie，旧 Cookie 在令牌过期前即失效。前端必须先二次确认。
+        - 冷静期内账号无法访问任何需要登录的业务接口（与禁用一样返回 401，但提示文案不同）；重复提交申请幂等，不刷新冷静期起点，也不会推迟到期时间。
+        - 冷静期内使用正确密码重新登录会自动取消注销申请（status 恢复 ACTIVE、清空 deactivated_at），登录响应 user.deletionCancelled=true。
+        - 冷静期到期后由 AccountDeletionJob（默认每 10 分钟）执行最终匿名化：status=CLOSED、username 改为 closed_{id}（被占用时追加随机后缀）、清空 nickname/avatar_url/gender/age、password_hash 置为不可匹配值 '!'，删除账号头像与助手头像文件（失败只记日志），并清空 user_settings 的助手昵称、助手头像，关闭 data_consent。
+        - 注销采用匿名化保留：不物理删除会话、消息、日记、测评与收藏等业务数据；到期后不可恢复，账号也无法再登录。
+        - 到期后登录返回 400；已禁用（DISABLED）或已最终注销（CLOSED）的账号调用本接口返回 400。
       responses:
         '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /system/policy:
@@ -2069,7 +2124,11 @@ components:
     TokenResponse:
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
-      description: data 中包含 user；JWT 通过 HttpOnly Cookie 下发，不在响应 data 中返回。
+      description: |
+        data 为 { user }；JWT 通过 HttpOnly Cookie 下发，不在响应 data 中返回。
+        user 字段：id、username、nickname、avatarUrl、gender、age、role、status、deletionCancelled。
+        status 取值：ACTIVE、DISABLED、PENDING_DELETION（注销冷静期）、CLOSED（已最终注销）。
+        deletionCancelled 仅登录接口可能为 true：本次登录取消了一条尚在 7 天冷静期内的注销申请（PENDING_DELETION → ACTIVE），前端据此提示已取消注销申请。
     ProfileUpdateRequest:
       type: object
       properties:
@@ -2369,6 +2428,15 @@ components:
         fontScale: { type: string, enum: [SMALL, MEDIUM, LARGE] }
         messageSound: { type: boolean }
         crisisTip: { type: boolean }
+        assistantName:
+          type: string
+          nullable: true
+          maxLength: 12
+          description: AI 助手昵称；null 表示未设置（前端回退显示「心岛」）。仅本人对话内生效，会写入模型系统提示词；未设置时模型自称回退「心岛」
+        assistantAvatar:
+          type: string
+          nullable: true
+          description: 助手头像相对路径（/uploads/avatars/<文件名>）；null 表示未设置。只能通过 POST /users/me/assistant-avatar 上传，PUT /users/me/settings 仅支持传空串清除
         updatedAt: { type: string, format: date-time }
     UserSettingsRequest:
       type: object
@@ -2382,6 +2450,15 @@ components:
         fontScale: { type: string, enum: [SMALL, MEDIUM, LARGE] }
         messageSound: { type: boolean }
         crisisTip: { type: boolean }
+        assistantName:
+          type: string
+          nullable: true
+          maxLength: 12
+          description: 助手昵称。省略或 null 表示不修改；空串或全空白表示清除（回退默认「心岛」）；非空时 trim 后不得超过 12 个字符，超出返回 400
+        assistantAvatar:
+          type: string
+          nullable: true
+          description: 仅空串有意义，表示清除助手头像并删除旧文件；任何非空值都会被拒绝（400），头像只能通过 POST /users/me/assistant-avatar 上传
     SystemPolicy:
       type: object
       required: [version, privacyPolicy, dataUsage, disclaimer, hotlines]

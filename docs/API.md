@@ -14,7 +14,7 @@
 - 资源不存在统一抛出 `ResourceNotFoundException` 并映射为 HTTP `404`；参数格式、必填项和业务规则校验失败映射为 `400`；访问他人资源抛出 `SecurityException` 并映射为 `403`；条件更新影响行数为 0 时抛出 `ConflictException` 并映射为 `409`；重资源操作并发超限抛出 `TooManyRequestsException` 并映射为 `429`。
   - 唯一例外：`GET /uploads/avatars/{filename}` 的 `404` 是**空响应体**而非 `{ code, message, data }`，因为该接口成功时返回二进制流、与异常处理器的 JSON 不同源。详见「用户」章节的头像说明。
 - 无需登录即可访问的接口：注册、登录、公开文章、公开公告、公开量表列表与详情、系统政策说明（`GET /system/policy`）以及接口文档页面；其余接口都需要浏览器自动携带 `mh_token` HttpOnly Cookie。
-- 上传文件（当前仅头像）读取地址统一为 `GET /uploads/avatars/{filename}`，由 `AvatarController` 返回二进制内容；该地址需要登录，未登录返回 `401`，未登录状态下不会读到任何图片字节。
+- 上传文件（用户头像与 AI 助手头像）读取地址统一为 `GET /uploads/avatars/{filename}`，由 `AvatarController` 返回二进制内容；该地址需要登录，未登录返回 `401`，未登录状态下不会读到任何图片字节。
 - 管理员接口必须由后端实际校验 `ADMIN` 角色，OpenAPI 的 security 仅用于文档表达。
 - `/admin/**` 请求会校验 JWT 中的 `role=ADMIN`，普通用户令牌访问管理员接口返回 `403`。
 - 接口鉴权由 Spring Security 统一裁决（`com.mindharbor.config.SecurityConfig`）：只放行注册、登录、公开文章、公开公告和公开量表，`/admin/**` 要求 `ROLE_ADMIN`，其余接口一律要求已登录。
@@ -35,6 +35,7 @@
 | GET | `/users/me` | 查询当前用户资料 |
 | PUT | `/users/me` | 修改用户名、性别、年龄 |
 | POST | `/users/me/avatar` | 上传当前用户头像（JPG、PNG、WEBP，最大 2MB） |
+| POST | `/users/me/assistant-avatar` | 上传/更换 AI 助手头像（JPG、PNG、WEBP，最大 2MB），返回更新后的个人设置 |
 | GET | `/uploads/avatars/{filename}` | 读取头像图片，返回二进制内容，需登录 |
 | PUT | `/users/me/password` | 校验旧密码后修改密码 |
 
@@ -61,6 +62,12 @@
   - 客户端收到 409 后应重新拉取用户信息展示最新头像，再决定是否重试。
 - 读头像（`loadAvatar`）同样会把对象读入内存后再转发，上限 2MB。与上传路径的取舍不同：读取时持有完整字节是为了在写出响应前确认对象确实存在，避免响应中途断连导致 OSS 连接悬挂。
 - 切换 `storage.type` 不会迁移历史文件：从 `local` 切到 `oss` 后，旧头像仍留在本地目录且无法再通过接口读取，需要人工迁移或让用户重新上传。
+
+AI 助手头像说明（`POST /users/me/assistant-avatar`）：
+
+- 与用户头像共用同一套存储、UUID 命名、2MB 实测字节上限与 `GET /uploads/avatars/{filename}` 读取地址；请求同样是 `multipart/form-data`，字段名 `file`，仅接受 JPG / PNG / WEBP，类型不符或超限返回 400。
+- 成功返回更新后的个人设置（`data` 为 `UserSettings`，`assistantAvatar` 为新路径）并删除该用户旧的助手头像文件（失败只记日志，不影响本次上传）。数据库存 `user_settings.assistant_avatar`，只保存 `/uploads/avatars/<文件名>` 相对路径。
+- 仅影响当前用户自己的对话与个人中心展示。清除助手头像不走独立删除接口：调用 `PUT /users/me/settings` 传 `assistantAvatar: ""`（同时删除旧文件）；非空值会被拒绝（400），防止伪造路径。该接口写库不做用户头像那种 `409` 并发 CAS（单用户设置串行更新，后写覆盖前写）。
 
 ### AI 对话
 
@@ -130,6 +137,7 @@
 | GET | `/admin/articles` | 管理员文章列表，返回更新时间（精确到秒）和更新者用户名 |
 | POST | `/admin/articles` | 发布心理科普文章 |
 | PUT | `/admin/articles/{articleId}` | 编辑心理科普文章 |
+| POST | `/admin/articles/{articleId}/publish` | 草稿转已发布；文章不存在返回 404，重复发布幂等（不刷新更新时间、不重复记日志），发布后失效文章缓存 |
 | DELETE | `/admin/articles/{articleId}` | 删除心理科普文章 |
 
 ## 二期接口
@@ -220,7 +228,7 @@
 | --- | --- | --- |
 | GET | `/users/me/settings` | 查询个人设置，未初始化时返回默认值 |
 | PUT | `/users/me/settings` | 更新个人设置 |
-| POST | `/users/me/deactivate` | 注销账号（匿名化保留业务数据），成功后清除登录 Cookie |
+| POST | `/users/me/deactivate` | 申请注销账号（7 天冷静期，到期后匿名化保留业务数据），成功后清除登录 Cookie |
 | GET | `/system/policy` | 隐私协议、数据用途说明、免责声明、心理援助热线与版本号（无需登录） |
 | POST | `/feedbacks` | 提交反馈：`type` = BUG / SUGGESTION / OTHER，`content` ≤ 2000 字，`contact` 可选 |
 
@@ -236,15 +244,25 @@
 | `fontScale` | `SMALL` / `MEDIUM` / `LARGE` | `MEDIUM` |
 | `messageSound` | 布尔 | `true` |
 | `crisisTip` | 布尔，进入对话页是否展示求助热线 | `true` |
+| `assistantName` | 字符串，trim 后 1~12 个字符；`null` 表示未设置（前端回退「心岛」） | `null` |
+| `assistantAvatar` | 助手头像相对路径 `/uploads/avatars/<文件名>`；只能由 `POST /users/me/assistant-avatar` 写入，`PUT` 仅接受空串清除 | `null` |
 
-注销账号说明：
+助手昵称与助手头像说明：
 
-- 注销采用匿名化保留，不物理删除会话、消息、日记、测评与收藏等业务数据。
-- 单条 `UPDATE users` 完成：`status=CLOSED`、写入 `deactivated_at`、`username` 改写为 `closed_{id}`，清空 `nickname`、`avatar_url`、`gender`、`age`，并重置登录失败计数与锁定状态。
-- 更新成功后删除头像文件（失败只记警告日志，不影响注销结果），并强制关闭 `data_consent`。
-  - 注销后 `avatar_url` 已置空，删失败留下的对象**再无任何记录能说明归属**，因此该路径的删除日志会同时带上 `userId` 与 `filename`，便于事后人工排查。
-  - 与换头像不同的是，注销路径**不使用条件更新（CAS）**：注销是用户主动发起的终态操作，即便与换头像并发，最终 `avatar_url` 为 NULL 也与「账号已注销」的语义一致，不会产生可观察的 404。详见 `UserServiceImpl.deactivate`。
-- 状态不是 `ACTIVE` 的账号立即无法访问接口：禁用与注销使用不同提示文案，旧 Cookie 在令牌过期前即失效。
+- `assistantName`：`PUT /users/me/settings` 中省略或 `null` = 不修改；空串或全空白 = 清除；非空时 trim 后不得超过 12 个字符，超出返回 400。
+- 助手昵称不只是界面显示：每次调用模型（AI 对话流式回复、日记 AI 分析、测评解读共用同一入口）都会把当前用户的 `assistantName` 写进系统提示词首句「你的名字叫做…」，未设置、为空或读取设置失败时回退「心岛」；只影响该用户本人的对话，**不会改**侧栏/登录页/关于页等产品品牌名「心岛」。
+- `assistantAvatar`：`PUT` 中只能传空串表示清除（同时删除旧文件），任何非空值返回 400；上传/更换走 `POST /users/me/assistant-avatar`。
+
+注销账号说明（7 天冷静期）：
+
+- 注销采用「7 天冷静期 + 到期匿名化保留」：提交后账号置为 `status=PENDING_DELETION` 并写入 `deactivated_at`（申请时间），接口同时清除登录 Cookie；冷静期内无法访问任何需登录的业务接口（与禁用同为 401，但提示文案不同）。
+- 冷静期内重复提交申请是幂等的：不刷新冷静期起点、不推迟到期时间。非 `ACTIVE` 状态（禁用 `DISABLED`、已最终注销 `CLOSED`）调用注销接口返回 400。
+- 冷静期内用正确密码重新登录会自动取消注销申请：`status` 恢复 `ACTIVE`、清空 `deactivated_at`，登录响应 `user.deletionCancelled=true`（前端提示已取消）。取消逻辑放在 BCrypt 密码校验之后，错误密码不会触发取消。
+- 到期后由 `AccountDeletionJob`（cron 默认 `0 */10 * * * *`，每 10 分钟）逐条执行最终匿名化：条件更新 `status=CLOSED`、写入 `username=closed_{id}`（被占用时追加随机后缀）、清空 `nickname`、`avatar_url`、`gender`、`age`、`password_hash` 置为不可匹配值 `'!'`，并重置登录失败计数与锁定状态。
+- 同一事务内清除 `user_settings` 的个性化字段：关闭 `data_consent`、清空 `assistant_name` 与 `assistant_avatar`；事务提交后再删除账号头像与助手头像文件（失败只记警告日志，不影响注销结果）。
+  - 匿名化后 `avatar_url` / `assistant_avatar` 已置空，删失败留下的对象**再无任何记录能说明归属**，因此该路径的删除日志会同时带上 `userId` 与 `filename`，便于事后人工排查。
+- 匿名化保留：不物理删除会话、消息、日记、测评与收藏等业务数据；到期后不可恢复，已注销账号登录返回 400（历史旧 `CLOSED` 账号没有冷静期）。
+- 后台用户列表可看到 `PENDING_DELETION`（注销冷静期）状态；管理员启用/禁用接口只允许 `ACTIVE` ↔ `DISABLED`，不能直接操作冷静期账号。
 
 ### 通知
 
@@ -308,7 +326,7 @@
 - `chunkSize` 取值 100–4000，`chunkOverlap` 取值 0–1000 且必须小于 `chunkSize`，否则返回 400。
 - 参数在向量化时读取并覆盖配置文件默认值，修改后需重新向量化已有文档才会生效。
 
-用户列表（`GET /admin/users`）返回 `status` 字段，`CLOSED` 表示已注销账号，其业务数据保持可查询。
+用户列表（`GET /admin/users`）返回 `status` 字段：`ACTIVE`、`DISABLED`、`PENDING_DELETION`（已申请注销、处于 7 天冷静期）、`CLOSED`（已最终注销，其业务数据保持可查询）。
 
 ### 定时清理任务
 
@@ -394,7 +412,7 @@ data: {"code":"AI_SERVICE_ERROR","message":"暂时无法生成回复"}
 - 敏感词命中结果只返回级别与统一提示文案，不得回显命中的原始词；命中审计只记录用户编号、会话编号、词条编号、级别和时间，不记录用户原文。
 - 分页接口统一返回 `{ items, page, size, total, totalPages }`；禁止同一个 URL 因参数不同返回两种结构，也禁止为分页再新增 `/page` 后缀接口。不分页的小集合接口固定返回数组，成员类型用 `$ref` 复用。
 - 定时清理任务按业务独立拆分，各自捕获异常、各自打印带前缀的日志，周期可配置、可单独关闭；批量删除必须带 `LIMIT` 分批执行，避免长事务锁表。
-- 账号注销采用匿名化保留：只改写用户标识并置 `status=CLOSED`，不物理删除会话、消息、日记与测评数据，也不在一个接口里做大范围删除事务。
+- 账号注销采用「7 天冷静期 + 到期匿名化保留」：申请接口只置 `status=PENDING_DELETION` 并记录 `deactivated_at`，到期后由定时任务分两步完成匿名化（只改写用户标识并置 `status=CLOSED`，并清空助手昵称/头像与 `data_consent`），不物理删除会话、消息、日记与测评数据，也不在一个接口里做大范围删除事务。
 - 会话导出 PDF 使用 OpenPDF（LGPL 2.1 / MPL 2.0）；打包成 jar 后 `resources` 内的字体是压缩包内资源，无法按文件路径读取，因此中文字体支持三级兜底（外部绝对路径 → classpath 字节流 → 系统字体），仅缓存不可变字体字节，`BaseFont` 每次导出新建。
 - 字体部署建议：把中文字体放到服务器外部目录，并通过 `EXPORT_PDF_FONT_PATH`（对应 `export.pdf.font-path`）配置绝对路径；字体全部缺失时导出接口返回 400 与“未配置中文字体”。
 - 前端按模块拆分 Vue 组件，`App.vue` 只负责页面级状态和模块协调。
@@ -451,6 +469,8 @@ mvn test
 | `REDIS_DATABASE` | `0` | Redis 逻辑库编号，便于与其他应用共用实例时隔离 |
 | `REDIS_TIMEOUT` | `2s` | Redis 命令超时；调大容忍更慢的网络，调小更快回退 MySQL |
 | `CHROMA_HOST`、`CHROMA_PORT` | `http://localhost`、`8000` | Chroma 地址，`CHROMA_HOST` 必须带协议 |
+| `CHROMA_KEY_TOKEN` | 空 | Chroma 接口鉴权 token，可选项；Chroma 未开启鉴权时留空 |
+| `CHROMA_COLLECTION` | `mental-health-knowledge` | 知识库向量集合名 |
 | `AI_BASE_URL`、`AI_API_KEY` | 空 | 模型服务地址与密钥 |
 | `AI_MODEL`、`AI_EMBEDDING_MODEL` | 空 | 对话模型与向量模型名称 |
 | `JWT_SECRET` | 空 | 至少 32 字节随机值，缺失或过短时启动直接失败 |
@@ -463,6 +483,24 @@ mvn test
 | `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` | 空 | `STORAGE_TYPE=oss` 时必填，只从环境变量注入，不写进配置文件 |
 | `OSS_KEY_PREFIX` | `avatars` | OSS 对象键前缀，头像最终存为 `<前缀>/<文件名>` |
 | `EXPORT_PDF_FONT_PATH` | 空 | 会话导出使用的中文字体绝对路径 |
+| `EXPORT_PDF_MAX_CONCURRENT` | `2` | 会话导出（PDF）并发上限，超限返回 429；小内存机器保持 2 |
+| `EXPORT_PDF_ACQUIRE_TIMEOUT_SECONDS` | `2` | 等待导出许可的秒数，超时返回 429 |
+| `JOB_SESSION_CLEANUP_ENABLED` | `true` | 是否启用「30 天保存策略」会话消息清理任务 |
+| `JOB_SESSION_CLEANUP_CRON` | `0 0 3 * * *` | 会话消息清理 cron（默认每日 03:00） |
+| `JOB_SESSION_RETENTION_DAYS` | `30` | 只对消息保留期设为「30 天自动清理」的用户生效的保留天数 |
+| `JOB_SESSION_CLEANUP_BATCH_SIZE` | `200` | 会话消息清理每批删除条数（按 LIMIT 分批） |
+| `JOB_NOTIFICATION_CLEANUP_ENABLED` | `true` | 是否启用过期通知归档清理任务 |
+| `JOB_NOTIFICATION_CLEANUP_CRON` | `30 0 3 * * *` | 通知清理 cron（默认每日 03:30） |
+| `JOB_NOTIFICATION_RETENTION_DAYS` | `180` | 通知过期满该天数后由归档任务删除 |
+| `JOB_NOTIFICATION_CLEANUP_BATCH_SIZE` | `200` | 通知清理每批删除条数 |
+| `TASK_SCHEDULING_POOL_SIZE` | `4` | 定时任务调度线程池大小（`application.yml` 默认 4，`.env.example` 示例 2）；至少 2，避免任务互相阻塞 |
+| `RAG_CHUNK_SIZE` | `1000` | 知识库文档切片大小（字符）；后台 `knowledge-settings` 未配置时的回退值 |
+| `RAG_CHUNK_OVERLAP` | `100` | 知识库切片重叠长度（字符） |
+| `APP_VERSION` | `1.0.0` | 应用版本号（仅配置/关于接口使用，不随构建自动更新） |
+| `SERVER_TOMCAT_THREADS_MAX` | `200` | Tomcat 最大工作线程数；`docker-compose.yml` 中显式钉为 `50` 以压小内存占用 |
+| `RABBITMQ_HOST`、`RABBITMQ_PORT` | `localhost`、`5672` | RabbitMQ 地址（高危预警事件链 `mh.risk`） |
+| `RABBITMQ_USERNAME`、`RABBITMQ_PASSWORD` | 空 | RabbitMQ 账号密码 |
+| `RABBITMQ_VIRTUAL_HOST` | `mh` | 专属 vhost（避免与同 broker 其它应用队列撞名；需在 broker 上预先建好并授权） |
 
 安全约定：
 
